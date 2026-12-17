@@ -95,20 +95,7 @@ export default function EditCodeSession() {
       type="button"
       onClick={logout}
       aria-label="退出本机编辑权限"
-      style={{
-        position: 'fixed',
-        right: 12,
-        bottom: 12,
-        zIndex: 40,
-        border: '1px solid #c8ddd9',
-        borderRadius: 999,
-        background: 'rgba(255,255,255,.95)',
-        color: '#506b68',
-        padding: '8px 12px',
-        fontSize: 11,
-        fontWeight: 700,
-        boxShadow: '0 6px 18px rgba(19,76,70,.10)',
-      }}
+      className="edit-session-action"
     >
       🔓 本机已授权 · 退出
     </button>

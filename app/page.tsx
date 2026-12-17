@@ -7,7 +7,8 @@ const levels = ['L1', 'L2', 'L3', 'L4'] as const;
 const columns = ['C1', 'C2', 'C3', 'C4', 'C5'] as const;
 
 type Level = (typeof levels)[number];
-type Slot = { id: string; level: Level; column: string; height: string; depth: string; occupant: string };
+type Column = (typeof columns)[number];
+type Slot = { id: string; level: Level; column: Column; height: string; depth: string; occupant: string };
 type StoredSlot = { id: string; occupant: string };
 
 function emptySlots(): Slot[] {
@@ -37,6 +38,7 @@ function occupantStyle(occupant: string): CSSProperties {
 
 export default function Home() {
   const [activeLevel, setActiveLevel] = useState<Level>('L1');
+  const [activeColumn, setActiveColumn] = useState<Column>('C1');
   const [query, setQuery] = useState('');
   const [slots, setSlots] = useState<Slot[]>(emptySlots);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
@@ -102,7 +104,7 @@ export default function Home() {
 
   const normalizedQuery = query.trim().toLocaleLowerCase();
   const matches = useMemo(() => normalizedQuery
-    ? slots.filter((slot) => slot.occupant.toLocaleLowerCase().includes(normalizedQuery))
+    ? slots.filter((slot) => slot.occupant.toLocaleLowerCase().includes(normalizedQuery) || slot.id.toLowerCase().includes(normalizedQuery))
     : [], [normalizedQuery, slots]);
   const matchedIds = useMemo(() => new Set(matches.map((slot) => slot.id)), [matches]);
   const levelSlots = useMemo(() => slots.filter((slot) => slot.level === activeLevel), [activeLevel, slots]);
@@ -215,11 +217,11 @@ export default function Home() {
     <main className="app-shell">
       <header className="hero">
         <div>
-          <p className="eyebrow">HKUST(GZ) · Shared storage</p>
-          <h1>−80°C Freezer Map</h1>
-          <p className="subtitle">搜索样品，或按 L → C → H → D 定位冰箱位置</p>
+          <p className="eyebrow">HKUST(GZ) · 共用样品存储</p>
+          <h1>−80°C 冰箱地图</h1>
+          {status === 'ready' && <p className="subtitle">{occupied} / 400 个格位已占用</p>}
         </div>
-        <button className={`live-pill ${status}`} onClick={() => void refresh()} aria-label="Refresh freezer map">
+        <button className={`live-pill ${status}`} onClick={() => void refresh()} aria-label="刷新冰箱地图">
           <span /> {status === 'ready' ? '地图已同步' : status === 'loading' ? '正在同步' : '点击重试'}
         </button>
       </header>
@@ -229,19 +231,75 @@ export default function Home() {
           ? <p>{hasSnapshot ? '正在重新连接，暂时显示上次同步的数据。' : '正在读取冰箱记录，请稍候。'}</p>
           : <><p>{hasSnapshot ? '同步失败，当前显示上次同步的数据，暂不能登记。' : '暂时无法读取冰箱记录，无法判断哪些位置为空。'}</p><button type="button" className="secondary" onClick={() => void refresh()}>重新连接</button></>}
       </section>}
-      {hasSnapshot && <section className="search-panel"  aria-label="Search freezer occupants">
-        <label htmlFor="search">搜索姓名或类别</label>
+      {hasSnapshot && <section className="search-panel" aria-label="查找冰箱格位">
+        <label htmlFor="search">搜索姓名、类别或格位</label>
         <div className="search-box">
           <span aria-hidden="true">⌕</span>
-          <input id="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="例如：lyx、Virus、Tissue" autoComplete="off" />
+          <input id="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="例如：Virus 或 L2-C3-H4-D1" autoComplete="off" />
           {query && <button onClick={() => setQuery('')} aria-label="Clear search">×</button>}
         </div>
-        {!normalizedQuery && <p className="search-hint">输入姓名或类别，所有匹配位置会自动高亮</p>}
-        {normalizedQuery && matches.length === 0 && <p className="search-hint no-match">未找到“{query.trim()}”的占用位置</p>}
-        {matches.length > 0 && <div className="results" aria-live="polite"><p>找到 <strong>{matches.length}</strong> 个位置</p><div>{matches.map((slot) => <button key={slot.id} onClick={() => { setActiveLevel(slot.level); openSlot(slot); }}>{slot.id}</button>)}</div></div>}
+        {normalizedQuery && matches.length === 0 && <p className="search-hint no-match">未找到“{query.trim()}”对应的格位</p>}
+        {matches.length > 0 && <div className="results" aria-live="polite"><p>找到 <strong>{matches.length}</strong> 个位置</p><div>{matches.map((slot) => <button key={slot.id} onClick={() => { setActiveLevel(slot.level); setActiveColumn(slot.column); if (batchMode) toggleSlot(slot); else openSlot(slot); }}><strong>{slot.id}</strong><span>{slot.occupant || '空位'}</span></button>)}</div></div>}
       </section>}
 
-      <section className="position-guide" aria-label="Position code guide">
+      {hasSnapshot && <section className="map-card">
+        <div className="map-heading"><h2>选格位</h2><button className={`batch-toggle ${batchMode ? 'active' : ''}`} onClick={toggleBatchMode}>{batchMode ? '退出批量选择' : '＋ 批量占用'}</button></div>
+
+        <nav className="level-tabs" aria-label="Freezer levels">
+          {levels.map((level, index) => <button key={level} className={activeLevel === level ? 'active' : ''} aria-pressed={activeLevel === level} onClick={() => setActiveLevel(level)}><strong>{level}</strong><small>{index === 0 ? '顶部' : index === 3 ? '底部' : `第 ${index + 1} 层`}</small>{normalizedQuery && matches.some((slot) => slot.level === level) && <em>{matches.filter((slot) => slot.level === level).length}</em>}</button>)}
+        </nav>
+
+        {batchMode && <div className="batch-banner"><div><strong>批量选择模式</strong><span>可逐格选择、全选 D1–D4，或直接点 C1–C5 全选整列</span></div><b>{selectedIds.size} 个已选</b></div>}
+
+        <div className="mobile-columns">
+          <p>架子列 <span>从左到右</span></p>
+          <div role="group" aria-label="选择架子列">
+            {columns.map((column) => {
+              const count = matches.filter((slot) => slot.level === activeLevel && slot.column === column).length;
+              return <button type="button" key={column} aria-pressed={activeColumn === column} onClick={() => setActiveColumn(column)}>{column}{count > 0 && <small aria-label={`${count} 个匹配`}>{count}</small>}</button>;
+            })}
+          </div>
+          {batchMode && <button type="button" className="mobile-select-column" onClick={() => toggleColumn(activeColumn)}>
+            {levelSlots.filter((slot) => slot.column === activeColumn).every((slot) => selectedIds.has(slot.id)) ? '取消整列选择' : `全选 ${activeLevel} · ${activeColumn} 的 20 格`}
+          </button>}
+        </div>
+
+        <div className="map-subheading"><div><strong>{activeLevel}<b className="mobile-column-label"> · {activeColumn}</b></strong><span>{activeLevel === 'L1' ? '顶部大层' : activeLevel === 'L4' ? '底部大层' : `第 ${Number(activeLevel.slice(1))} 大层`}</span></div><div className="legend"><span className="available" /> 空位 <span className="occupied" /> 已占用 <span className="highlighted" /> 匹配 {batchMode && <><span className="selected-key" /> 已选择</>}</div></div>
+
+        <div className={`column-labels ${batchMode ? 'batch-columns' : ''}`}><span />{columns.map((column) => {
+          const columnSlots = levelSlots.filter((slot) => slot.column === column);
+          const allSelected = columnSlots.length > 0 && columnSlots.every((slot) => selectedIds.has(slot.id));
+          return batchMode
+            ? <button key={column} className={allSelected ? 'active' : ''} onClick={() => toggleColumn(column)}><strong>{column}</strong><small>{allSelected ? '✓ 已全选' : '全选整列'}</small></button>
+            : <strong key={column}>{column}</strong>;
+        })}</div>
+
+        <div className="shelf-list">
+          {Array.from({ length: 5 }, (_, h) => `H${h + 1}`).map((height) => <section className="shelf-row" key={height}>
+            <div className="shelf-label"><strong>{height}</strong><small>上 → 下</small></div>
+            {columns.map((column) => {
+              const groupSlots = levelSlots.filter((slot) => slot.height === height && slot.column === column);
+              const groupSelected = groupSlots.every((slot) => selectedIds.has(slot.id));
+              return <div className={`depth-group ${activeColumn === column ? 'mobile-current' : ''}`} key={column}>
+                {batchMode && <button className={`select-depths ${groupSelected ? 'active' : ''}`} onClick={() => toggleDepthGroup(height, column)}>{groupSelected ? '✓ D1–D4' : 'D1–D4 全选'}</button>}
+                <div className="depth-stack">{groupSlots.map((slot) => <button
+                  key={slot.id}
+                  style={slot.occupant ? occupantStyle(slot.occupant) : undefined}
+                  className={`${slot.occupant ? 'occupied occupant-colored' : ''} ${matchedIds.has(slot.id) ? 'matched' : ''} ${normalizedQuery && !matchedIds.has(slot.id) ? 'dimmed' : ''} ${selectedIds.has(slot.id) ? 'batch-selected' : ''}`}
+                  aria-label={`${slot.id}, ${slot.occupant || 'available'}`}
+                  title={`${slot.id}${slot.occupant ? ` · ${slot.occupant}` : ''}`}
+                  onClick={() => toggleSlot(slot)}
+                >{selectedIds.has(slot.id) && <i>✓</i>}<span>{slot.depth}</span><small>{slot.occupant || <span className="mobile-empty">空位</span>}</small></button>)}</div>
+              </div>;
+            })}
+          </section>)}
+        </div>
+      </section>}
+
+      {batchMode && <div className="batch-action-bar"><div><strong>{selectedIds.size}</strong><span>个位置已选择</span></div><button onClick={() => setBatchOpen(true)} disabled={!selectedIds.size}>批量登记</button></div>}
+
+      <details className="position-guide position-help">
+        <summary>格位编号怎么看？</summary>
         <div className="guide-heading"><div><p className="eyebrow">位置编号说明</p><h2>先看懂 L · C · H · D</h2></div><code>L2-C3-H4-D1</code></div>
         <div className="guide-grid">
           <div className="code-guide"><strong>L</strong><span>Level · 冰箱大层</span><small>L1 顶部 → L4 底部</small></div>
@@ -259,52 +317,7 @@ export default function Home() {
         </div>
         <p className="diagram-note">先选 <b>L</b> 大层；正面从左到右是 <b>C1–C5</b>，每个架子从上到下是 <b>H1–H5</b>；抽出对应架子后，从门口往里依次是 <b>D1–D4</b>。</p>
         <p className="example-line"><strong>例如：</strong>L2-C3-H4-D1 = 第 2 大层 → 第 3 列架子 → 第 4 层高 → 最靠门的位置。</p>
-      </section>
-
-      {hasSnapshot && <section className="map-card">
-        <div className="map-heading"><div><p className="eyebrow">冰箱地图</p><h2>选择一个位置</h2></div><button className={`batch-toggle ${batchMode ? 'active' : ''}`} onClick={toggleBatchMode}>{batchMode ? '退出批量选择' : '＋ 批量占用'}</button></div>
-
-        <nav className="level-tabs" aria-label="Freezer levels">
-          {levels.map((level, index) => <button key={level} className={activeLevel === level ? 'active' : ''} onClick={() => setActiveLevel(level)}><strong>{level}</strong><small>{index === 0 ? '顶部' : index === 3 ? '底部' : `第 ${index + 1} 层`}</small>{normalizedQuery && matches.some((slot) => slot.level === level) && <em>{matches.filter((slot) => slot.level === level).length}</em>}</button>)}
-        </nav>
-
-        {batchMode && <div className="batch-banner"><div><strong>批量选择模式</strong><span>可逐格选择、全选 D1–D4，或直接点 C1–C5 全选整列</span></div><b>{selectedIds.size} 个已选</b></div>}
-
-        <div className="map-subheading"><div><strong>{activeLevel}</strong><span>{activeLevel === 'L1' ? '顶部大层' : activeLevel === 'L4' ? '底部大层' : `第 ${Number(activeLevel.slice(1))} 大层`}</span></div><div className="legend"><span className="available" /> 空位 <span className="occupied" /> 已占用 <span className="highlighted" /> 匹配 {batchMode && <><span className="selected-key" /> 已选择</>}</div></div>
-
-        <div className={`column-labels ${batchMode ? 'batch-columns' : ''}`}><span />{columns.map((column) => {
-          const columnSlots = levelSlots.filter((slot) => slot.column === column);
-          const allSelected = columnSlots.length > 0 && columnSlots.every((slot) => selectedIds.has(slot.id));
-          return batchMode
-            ? <button key={column} className={allSelected ? 'active' : ''} onClick={() => toggleColumn(column)}><strong>{column}</strong><small>{allSelected ? '✓ 已全选' : '全选整列'}</small></button>
-            : <strong key={column}>{column}</strong>;
-        })}</div>
-
-        <div className="shelf-list">
-          {Array.from({ length: 5 }, (_, h) => `H${h + 1}`).map((height) => <section className="shelf-row" key={height}>
-            <div className="shelf-label"><strong>{height}</strong><small>上 → 下</small></div>
-            {columns.map((column) => {
-              const groupSlots = levelSlots.filter((slot) => slot.height === height && slot.column === column);
-              const groupSelected = groupSlots.every((slot) => selectedIds.has(slot.id));
-              return <div className="depth-group" key={column}>
-                {batchMode && <button className={`select-depths ${groupSelected ? 'active' : ''}`} onClick={() => toggleDepthGroup(height, column)}>{groupSelected ? '✓ D1–D4' : 'D1–D4 全选'}</button>}
-                <div className="depth-stack">{groupSlots.map((slot) => <button
-                  key={slot.id}
-                  style={slot.occupant ? occupantStyle(slot.occupant) : undefined}
-                  className={`${slot.occupant ? 'occupied occupant-colored' : ''} ${matchedIds.has(slot.id) ? 'matched' : ''} ${normalizedQuery && !matchedIds.has(slot.id) ? 'dimmed' : ''} ${selectedIds.has(slot.id) ? 'batch-selected' : ''}`}
-                  aria-label={`${slot.id}, ${slot.occupant || 'available'}`}
-                  title={`${slot.id}${slot.occupant ? ` · ${slot.occupant}` : ''}`}
-                  onClick={() => toggleSlot(slot)}
-                >{selectedIds.has(slot.id) && <i>✓</i>}<span>{slot.depth}</span>{slot.occupant && <small>{slot.occupant}</small>}</button>)}</div>
-              </div>;
-            })}
-          </section>)}
-        </div>
-      </section>}
-
-      {batchMode && <div className="batch-action-bar"><div><strong>{selectedIds.size}</strong><span>个位置已选择</span></div><button onClick={() => setBatchOpen(true)} disabled={!selectedIds.size}>批量登记</button></div>}
-
-      <footer><p><strong>{status === 'ready' ? occupied : '—'}</strong> / 400 已占用</p><p>数据实时同步到 Supabase</p></footer>
+      </details>
 
       {selected && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setSelected(null)}>
         <section className="slot-modal" role="dialog" aria-modal="true" aria-labelledby="slot-title">

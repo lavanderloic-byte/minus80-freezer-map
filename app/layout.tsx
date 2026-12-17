@@ -24,5 +24,5 @@ export const metadata: Metadata = {
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
-  return <html lang="zh-CN"><body>{children}<HistoryPanel /><EditCodeSession /></body></html>;
+  return <html lang="zh-CN"><body>{children}<div className="utility-bar" aria-label="冰箱管理工具"><HistoryPanel /><EditCodeSession /></div></body></html>;
 }
