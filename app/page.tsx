@@ -1,6 +1,6 @@
 'use client';
 
-import { CSSProperties, useCallback, useEffect, useMemo, useState } from 'react';
+import { CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase, supabaseConfigured } from '@/lib/supabase';
 
 const levels = ['L1', 'L2', 'L3', 'L4'] as const;
@@ -40,6 +40,8 @@ export default function Home() {
   const [query, setQuery] = useState('');
   const [slots, setSlots] = useState<Slot[]>(emptySlots);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [hasSnapshot, setHasSnapshot] = useState(false);
+  const refreshRequest = useRef(0);
   const [selected, setSelected] = useState<Slot | null>(null);
   const [occupantDraft, setOccupantDraft] = useState('');
   const [editCode, setEditCode] = useState('');
@@ -52,25 +54,38 @@ export default function Home() {
   const [batchCode, setBatchCode] = useState('');
 
   const refresh = useCallback(async () => {
-    setStatus('loading');
+    const request = ++refreshRequest.current;
+    const controller = new AbortController();
+    const deadline = window.setTimeout(() => controller.abort(), 10_000);
+    setStatus((current) => current === 'error' ? 'loading' : current);
     try {
       if (!supabaseConfigured) throw new Error('数据库尚未配置');
       const { data, error } = await supabase
         .from('freezer_slots')
         .select('id, occupant')
         .neq('occupant', '')
-        .order('id');
+        .order('id')
+        .abortSignal(controller.signal);
+      if (request !== refreshRequest.current) return;
       if (error) throw error;
       const owners = new Map((data as StoredSlot[]).map((slot) => [slot.id, slot.occupant]));
       setSlots(emptySlots().map((slot) => ({ ...slot, occupant: owners.get(slot.id) ?? '' })));
+      setHasSnapshot(true);
       setStatus('ready');
-    } catch { setStatus('error'); }
+    } catch {
+      if (request === refreshRequest.current) setStatus('error');
+    } finally {
+      window.clearTimeout(deadline);
+    }
   }, []);
 
   useEffect(() => {
     void refresh();
     const timer = window.setInterval(() => void refresh(), 30_000);
-    return () => window.clearInterval(timer);
+    return () => {
+      refreshRequest.current += 1;
+      window.clearInterval(timer);
+    };
   }, [refresh]);
 
   useEffect(() => {
@@ -141,7 +156,7 @@ export default function Home() {
   };
 
   const saveSlot = async () => {
-    if (!selected) return;
+    if (!selected || status !== 'ready' || saving) return;
     setSaving(true);
     setMessage('');
     try {
@@ -167,7 +182,7 @@ export default function Home() {
 
   const saveBatch = async () => {
     const ids = Array.from(selectedIds);
-    if (!ids.length) return;
+    if (!ids.length || status !== 'ready' || saving) return;
     setSaving(true);
     setMessage('');
     try {
@@ -209,7 +224,12 @@ export default function Home() {
         </button>
       </header>
 
-      <section className="search-panel" aria-label="Search freezer occupants">
+      {status !== 'ready' && <section className="search-panel sync-notice" role="status">
+        {status === 'loading'
+          ? <p>{hasSnapshot ? '正在重新连接，暂时显示上次同步的数据。' : '正在读取冰箱记录，请稍候。'}</p>
+          : <><p>{hasSnapshot ? '同步失败，当前显示上次同步的数据，暂不能登记。' : '暂时无法读取冰箱记录，无法判断哪些位置为空。'}</p><button type="button" className="secondary" onClick={() => void refresh()}>重新连接</button></>}
+      </section>}
+      {hasSnapshot && <section className="search-panel"  aria-label="Search freezer occupants">
         <label htmlFor="search">搜索姓名或类别</label>
         <div className="search-box">
           <span aria-hidden="true">⌕</span>
@@ -219,7 +239,7 @@ export default function Home() {
         {!normalizedQuery && <p className="search-hint">输入姓名或类别，所有匹配位置会自动高亮</p>}
         {normalizedQuery && matches.length === 0 && <p className="search-hint no-match">未找到“{query.trim()}”的占用位置</p>}
         {matches.length > 0 && <div className="results" aria-live="polite"><p>找到 <strong>{matches.length}</strong> 个位置</p><div>{matches.map((slot) => <button key={slot.id} onClick={() => { setActiveLevel(slot.level); openSlot(slot); }}>{slot.id}</button>)}</div></div>}
-      </section>
+      </section>}
 
       <section className="position-guide" aria-label="Position code guide">
         <div className="guide-heading"><div><p className="eyebrow">位置编号说明</p><h2>先看懂 L · C · H · D</h2></div><code>L2-C3-H4-D1</code></div>
@@ -241,7 +261,7 @@ export default function Home() {
         <p className="example-line"><strong>例如：</strong>L2-C3-H4-D1 = 第 2 大层 → 第 3 列架子 → 第 4 层高 → 最靠门的位置。</p>
       </section>
 
-      <section className="map-card">
+      {hasSnapshot && <section className="map-card">
         <div className="map-heading"><div><p className="eyebrow">冰箱地图</p><h2>选择一个位置</h2></div><button className={`batch-toggle ${batchMode ? 'active' : ''}`} onClick={toggleBatchMode}>{batchMode ? '退出批量选择' : '＋ 批量占用'}</button></div>
 
         <nav className="level-tabs" aria-label="Freezer levels">
@@ -280,7 +300,7 @@ export default function Home() {
             })}
           </section>)}
         </div>
-      </section>
+      </section>}
 
       {batchMode && <div className="batch-action-bar"><div><strong>{selectedIds.size}</strong><span>个位置已选择</span></div><button onClick={() => setBatchOpen(true)} disabled={!selectedIds.size}>批量登记</button></div>}
 
@@ -295,7 +315,7 @@ export default function Home() {
           <p className="form-help">留空并保存，即可释放该位置。</p>
           <label className="code-label" htmlFor="edit-code">实验室编辑码</label><input className="code-input" id="edit-code" name="freezer-code" value={editCode} onChange={(event) => setEditCode(event.target.value)} type="text" inputMode="numeric" autoComplete="off" spellCheck={false} placeholder="输入编辑码" />
           {message && <p className="form-message" role="alert">{message}</p>}
-          <div className="modal-actions"><button className="secondary" onClick={() => setSelected(null)}>取消</button><button className="primary" onClick={() => void saveSlot()} disabled={saving || !editCode}>{saving ? '正在保存…' : '保存'}</button></div>
+          <div className="modal-actions"><button className="secondary" onClick={() => setSelected(null)}>取消</button><button className="primary" onClick={() => void saveSlot()} disabled={saving || !editCode || status !== 'ready'}>{saving ? '正在保存…' : '保存'}</button></div>
         </section>
       </div>}
 
@@ -308,7 +328,7 @@ export default function Home() {
           <p className="form-help">留空并保存，可以一次释放所有已选位置。</p>
           <label className="code-label" htmlFor="batch-code">实验室编辑码</label><input className="code-input" id="batch-code" name="freezer-batch-code" value={batchCode} onChange={(event) => setBatchCode(event.target.value)} type="text" inputMode="numeric" autoComplete="off" spellCheck={false} placeholder="输入编辑码" />
           {message && <p className="form-message" role="alert">{message}</p>}
-          <div className="modal-actions"><button className="secondary" onClick={() => setBatchOpen(false)}>取消</button><button className="primary" onClick={() => void saveBatch()} disabled={saving || !batchCode}>{saving ? '正在保存…' : `保存 ${selectedIds.size} 个位置`}</button></div>
+          <div className="modal-actions"><button className="secondary" onClick={() => setBatchOpen(false)}>取消</button><button className="primary" onClick={() => void saveBatch()} disabled={saving || !batchCode || status !== 'ready'}>{saving ? '正在保存…' : `保存 ${selectedIds.size} 个位置`}</button></div>
         </section>
       </div>}
 
