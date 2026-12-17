@@ -231,3 +231,31 @@ button:focus-visible, summary:focus-visible { outline: 2px solid #087f73; outlin
   .batch-action-bar { bottom: max(8px, env(safe-area-inset-bottom)); }
   .batch-action-bar button { min-height: 44px; font-size: 14px; }
 }
+
+/* Follow a single marked position from the freezer front to the back of a rack. */
+.locator-example { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; margin:8px 0 12px; color:#466468; font-size:13px; }
+.locator-example code { color:#075e54; background:#e1f3ed; border-radius:7px; padding:4px 8px; font-weight:800; }
+.locator-steps { display:grid; grid-template-columns:1.05fr .82fr 1.12fr; gap:10px; }
+.locator-card { margin:0; min-width:0; padding:14px; background:#fff; border:1px solid #d7e7e3; border-radius:14px; }
+.locator-card figcaption { display:flex; align-items:flex-start; gap:8px; }
+.locator-card figcaption > span { display:grid; place-items:center; flex:0 0 24px; height:24px; border-radius:50%; background:#eaf4f1; color:#146358; font-size:10px; font-weight:800; }
+.locator-card strong,.locator-card small { display:block; }
+.locator-card strong { font-size:14px; line-height:1.35; }
+.locator-card small { margin-top:3px; color:#536c70; font-size:12px; line-height:1.4; }
+.locator-front,.locator-rack,.locator-depth { margin:12px auto 0; width:100%; max-width:260px; }
+.locator-front { display:grid; grid-template-columns:1.1em repeat(5,minmax(0,1fr)); gap:3px; align-items:center; text-align:center; font-size:11px; color:#3f6064; }
+.locator-row { display:contents; }
+.locator-row > span,.locator-rack > span,.locator-depth li { display:grid; place-items:center; min-height:23px; border:1px solid #dce9e5; background:#f0f6f4; border-radius:5px; }
+.locator-rack { display:grid; gap:3px; max-width:108px; color:#3e5e62; font-size:11px; font-weight:750; }
+.locator-depth { padding-top:14px; color:#3e5e62; }
+.locator-depth > div { display:grid; grid-template-columns:auto 1fr auto; align-items:center; gap:5px; font-size:11px; font-weight:700; }
+.locator-depth i { text-align:center; color:#32796c; font-style:normal; }
+.locator-depth ol { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:3px; list-style:none; margin:8px 0 0; padding:0; font-size:11px; font-weight:750; }
+.locator-card .locator-hit { background:#087265; color:white; border-color:#087265; font-weight:800; }
+.locator-jump { margin-top:10px; color:#08685d; background:transparent; border:0; border-radius:6px; min-height:44px; padding:0 6px; font-size:13px; font-weight:750; cursor:pointer; }
+.locator-jump:disabled { display:none; }
+.sync-notice .sync-time { margin-top:6px; color:#536c70; font-size:12px; }
+@media (max-width: 760px) {
+  .locator-steps { grid-template-columns:1fr; }
+  .locator-depth { padding-top:0; }
+}

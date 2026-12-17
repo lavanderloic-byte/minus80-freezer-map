@@ -10,6 +10,21 @@ type Level = (typeof levels)[number];
 type Column = (typeof columns)[number];
 type Slot = { id: string; level: Level; column: Column; height: string; depth: string; occupant: string };
 type StoredSlot = { id: string; occupant: string };
+type Snapshot = { time: number; rows: StoredSlot[] };
+const snapshotKey = 'minus80:public-inventory:v1';
+const maxSnapshotAge = 24 * 60 * 60_000;
+
+function isInventory(rows: unknown): rows is StoredSlot[] {
+  return Array.isArray(rows) && rows.length <= 400 && rows.every((row) =>
+    row && typeof row.id === 'string' && /^L[1-4]-C[1-5]-H[1-5]-D[1-4]$/.test(row.id)
+      && typeof row.occupant === 'string') && new Set(rows.map((row) => row.id)).size === rows.length;
+}
+
+function applyInventory(rows: StoredSlot[]) {
+  const owners = new Map(rows.map((slot) => [slot.id, slot.occupant]));
+  return emptySlots().map((slot) => ({ ...slot, occupant: owners.get(slot.id) ?? '' }));
+}
+
 
 function emptySlots(): Slot[] {
   return levels.flatMap((level) => Array.from({ length: 5 }, (_, h) =>
@@ -43,7 +58,9 @@ export default function Home() {
   const [slots, setSlots] = useState<Slot[]>(emptySlots);
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [hasSnapshot, setHasSnapshot] = useState(false);
-  const refreshRequest = useRef(0);
+  const [lastSync, setLastSync] = useState<number | null>(null);
+  const [failure, setFailure] = useState('');
+  const inFlight = useRef<AbortController | null>(null);
   const [selected, setSelected] = useState<Slot | null>(null);
   const [occupantDraft, setOccupantDraft] = useState('');
   const [editCode, setEditCode] = useState('');
@@ -56,37 +73,101 @@ export default function Home() {
   const [batchCode, setBatchCode] = useState('');
 
   const refresh = useCallback(async () => {
-    const request = ++refreshRequest.current;
-    const controller = new AbortController();
-    const deadline = window.setTimeout(() => controller.abort(), 10_000);
+    if (inFlight.current) return;
+    if (!supabaseConfigured || !navigator.onLine) {
+      setFailure(!supabaseConfigured ? '库存服务未配置。' : '设备当前离线。');
+      setStatus('error');
+      return;
+    }
+    const operation = new AbortController();
+    inFlight.current = operation;
     setStatus((current) => current === 'error' ? 'loading' : current);
+    let reason = '暂时连接不上库存服务。';
+
     try {
-      if (!supabaseConfigured) throw new Error('数据库尚未配置');
-      const { data, error } = await supabase
-        .from('freezer_slots')
-        .select('id, occupant')
-        .neq('occupant', '')
-        .order('id')
-        .abortSignal(controller.signal);
-      if (request !== refreshRequest.current) return;
-      if (error) throw error;
-      const owners = new Map((data as StoredSlot[]).map((slot) => [slot.id, slot.occupant]));
-      setSlots(emptySlots().map((slot) => ({ ...slot, occupant: owners.get(slot.id) ?? '' })));
-      setHasSnapshot(true);
-      setStatus('ready');
-    } catch {
-      if (request === refreshRequest.current) setStatus('error');
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (operation.signal.aborted) return;
+        let retryable = true;
+        const request = new AbortController();
+        const cancel = () => request.abort();
+        operation.signal.addEventListener('abort', cancel, { once: true });
+        const timeout = window.setTimeout(cancel, attempt === 0 ? 7_000 : 10_000);
+
+        try {
+          const { data, error, status: httpStatus, count } = await supabase
+            .from('freezer_slots')
+            .select('id, occupant', { count: 'exact' })
+            .neq('occupant', '')
+            .order('id')
+            .abortSignal(request.signal)
+            .retry(false);
+          if (operation.signal.aborted) return;
+          if (!error && !request.signal.aborted && isInventory(data) && count === data.length) {
+            const time = Date.now();
+            setSlots(applyInventory(data));
+            setHasSnapshot(true);
+            setLastSync(time);
+            setStatus('ready');
+            try {
+              window.sessionStorage.setItem(snapshotKey, JSON.stringify({ time, rows: data }));
+            } catch { /* Storage can be unavailable in an embedded browser. */ }
+            return;
+          }
+          retryable = request.signal.aborted || httpStatus === 0 || httpStatus === 408 || httpStatus >= 500;
+          reason = request.signal.aborted ? '库存服务响应超时。'
+            : httpStatus === 429 ? '库存服务请求过多，请稍后再试。'
+            : httpStatus === 0 ? '暂时连接不上库存服务。'
+            : error ? `库存服务返回错误（${httpStatus}）。` : '库存记录返回不完整。';
+        } catch {
+          reason = request.signal.aborted ? '库存服务响应超时。' : '暂时连接不上库存服务。';
+        } finally {
+          window.clearTimeout(timeout);
+          operation.signal.removeEventListener('abort', cancel);
+        }
+        if (!retryable || attempt === 1) break;
+        await new Promise((resolve) => window.setTimeout(resolve, 700));
+      }
+      if (!operation.signal.aborted) {
+        setFailure(navigator.onLine ? reason : '设备当前离线。');
+        setStatus('error');
+      }
     } finally {
-      window.clearTimeout(deadline);
+      if (inFlight.current === operation) inFlight.current = null;
     }
   }, []);
 
   useEffect(() => {
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), 30_000);
+    try {
+      const raw = window.sessionStorage.getItem(snapshotKey);
+      const saved: Snapshot | null = raw ? JSON.parse(raw) : null;
+      const age = saved ? Date.now() - saved.time : NaN;
+      if (saved && age >= 0 && age < maxSnapshotAge && isInventory(saved.rows)) {
+        setSlots(applyInventory(saved.rows));
+        setHasSnapshot(true);
+        setLastSync(saved.time);
+      }
+    } catch { /* No usable cached snapshot. */ }
+
+    const reconnect = () => void refresh();
+    const offline = () => {
+      inFlight.current?.abort();
+      inFlight.current = null;
+      setFailure('设备当前离线。');
+      setStatus('error');
+    };
+    const onVisible = () => { if (!document.hidden) reconnect(); };
+    reconnect();
+    const timer = window.setInterval(onVisible, 30_000);
+    window.addEventListener('online', reconnect);
+    window.addEventListener('offline', offline);
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
-      refreshRequest.current += 1;
+      inFlight.current?.abort();
+      inFlight.current = null;
       window.clearInterval(timer);
+      window.removeEventListener('online', reconnect);
+      window.removeEventListener('offline', offline);
+      document.removeEventListener('visibilitychange', onVisible);
     };
   }, [refresh]);
 
@@ -219,7 +300,7 @@ export default function Home() {
         <div>
           <p className="eyebrow">HKUST(GZ) · 共用样品存储</p>
           <h1>−80°C 冰箱地图</h1>
-          {status === 'ready' && <p className="subtitle">{occupied} / 400 个格位已占用</p>}
+          {hasSnapshot && <p className="subtitle">{status !== 'ready' && '上次同步：'}{occupied} / 400 个格位已登记</p>}
         </div>
         <button className={`live-pill ${status}`} onClick={() => void refresh()} aria-label="刷新冰箱地图">
           <span /> {status === 'ready' ? '地图已同步' : status === 'loading' ? '正在同步' : '点击重试'}
@@ -229,7 +310,8 @@ export default function Home() {
       {status !== 'ready' && <section className="search-panel sync-notice" role="status">
         {status === 'loading'
           ? <p>{hasSnapshot ? '正在重新连接，暂时显示上次同步的数据。' : '正在读取冰箱记录，请稍候。'}</p>
-          : <><p>{hasSnapshot ? '同步失败，当前显示上次同步的数据，暂不能登记。' : '暂时无法读取冰箱记录，无法判断哪些位置为空。'}</p><button type="button" className="secondary" onClick={() => void refresh()}>重新连接</button></>}
+          : <><p>{failure}{hasSnapshot ? '当前显示上次的地图，暂不能登记。' : '无法确认哪些位置为空。'}</p><button type="button" className="secondary" onClick={() => void refresh()}>重新连接</button></>}
+        {lastSync !== null && <p className="sync-time">记录时间：{new Date(lastSync).toLocaleString('zh-CN', { timeZone: 'Asia/Hong_Kong', hour12: false })}</p>}
       </section>}
       {hasSnapshot && <section className="search-panel" aria-label="查找冰箱格位">
         <label htmlFor="search">搜索姓名、类别或格位</label>
@@ -300,23 +382,37 @@ export default function Home() {
 
       <details className="position-guide position-help">
         <summary>格位编号怎么看？</summary>
-        <div className="guide-heading"><div><p className="eyebrow">位置编号说明</p><h2>先看懂 L · C · H · D</h2></div><code>L2-C3-H4-D1</code></div>
-        <div className="guide-grid">
-          <div className="code-guide"><strong>L</strong><span>Level · 冰箱大层</span><small>L1 顶部 → L4 底部</small></div>
-          <div className="code-guide"><strong>C</strong><span>Column · 架子列</span><small>C1 左侧 → C5 右侧</small></div>
-          <div className="code-guide"><strong>H</strong><span>Height · 架子高度</span><small>H1 上层 → H5 下层</small></div>
-          <div className="code-guide"><strong>D</strong><span>Depth · 前后深度</span><small>D1 靠门 → D4 靠冰箱内部</small></div>
+        <div className="locator-example"><span>跟着绿格找这个位置</span><code>L2-C3-H4-D1</code></div>
+        <div className="locator-steps">
+          <figure className="locator-card">
+            <figcaption><span>01</span><div><strong>打开门：第 2 层、第 3 列</strong><small>面对冰箱，C1 在左，L1 在上。</small></div></figcaption>
+            <div className="locator-front" aria-label="冰箱正视图，标出 L2 层 C3 列" role="img">
+              <span />{columns.map((column) => <b key={column}>{column}</b>)}
+              {levels.map((level) => <div className="locator-row" key={level}><b>{level}</b>{columns.map((column) =>
+                <span key={column} className={level === 'L2' && column === 'C3' ? 'locator-hit' : ''}>{level === 'L2' && column === 'C3' ? '✓' : ''}</span>)}</div>)}
+            </div>
+          </figure>
+          <figure className="locator-card">
+            <figcaption><span>02</span><div><strong>看架子：从上数第 4 格</strong><small>这是 L2 · C3 的单个架子。</small></div></figcaption>
+            <div className="locator-rack" role="img" aria-label="架子正视图，H1 到 H5 从上往下，标出 H4">
+              {Array.from({ length: 5 }, (_, i) => <span key={i} className={i === 3 ? 'locator-hit' : ''}>H{i + 1}{i === 3 ? ' ✓' : ''}</span>)}
+            </div>
+          </figure>
+          <figure className="locator-card">
+            <figcaption><span>03</span><div><strong>看深度：拿最靠门的盒子</strong><small>同一高度，从打开的门往里数。</small></div></figcaption>
+            <div className="locator-depth" role="img" aria-label="俯视图，从门口到冰箱内部依次是 D1 到 D4">
+              <div><span>门口</span><i aria-hidden="true">→</i><span>冰箱内部</span></div>
+              <ol>{['D1', 'D2', 'D3', 'D4'].map((depth, i) => <li key={depth} className={i === 0 ? 'locator-hit' : ''}>{depth}{i === 0 ? ' ✓' : ''}</li>)}</ol>
+            </div>
+          </figure>
         </div>
-        <div className="freezer-25d" aria-label="Freezer position diagram">
-          <div className="freezer-front">
-            <div className="axis-c">C1　 C2　 C3　 C4　 C5</div>
-            {levels.map((level) => <div className="freezer-level" key={level}><b>{level}</b><div className="mini-rack">{Array.from({ length: 5 }, (_, i) => <span key={i}>H{i + 1}</span>)}</div></div>)}
-          </div>
-          <div className="depth-cube"><span>D4</span><span>D3</span><span>D2</span><span>D1</span></div>
-          <div className="door-label">门口</div><div className="inside-label">冰箱内部</div>
-        </div>
-        <p className="diagram-note">先选 <b>L</b> 大层；正面从左到右是 <b>C1–C5</b>，每个架子从上到下是 <b>H1–H5</b>；抽出对应架子后，从门口往里依次是 <b>D1–D4</b>。</p>
-        <p className="example-line"><strong>例如：</strong>L2-C3-H4-D1 = 第 2 大层 → 第 3 列架子 → 第 4 层高 → 最靠门的位置。</p>
+        <button type="button" className="locator-jump" disabled={!hasSnapshot || batchMode} onClick={() => {
+          const slot = slots.find((item) => item.id === 'L2-C3-H4-D1');
+          if (!slot) return;
+          setActiveLevel(slot.level);
+          setActiveColumn(slot.column);
+          openSlot(slot);
+        }}>查看示例格位 ↗</button>
       </details>
 
       {selected && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && setSelected(null)}>
