@@ -34,5 +34,10 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: out
+          name: github-pages-${{ github.run_attempt }}
+      # Allow the Actions artifact index to catch up before Pages looks it up.
+      - run: sleep 12
       - uses: actions/deploy-pages@v4
         id: deployment
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
